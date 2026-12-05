@@ -130,7 +130,7 @@ async function startAdmin() {
   const selectOptions = (rows, selected, optional='— Fără —') => `<option value="">${safe(optional)}</option>`+rows.map(x=>`<option value="${x.id}" ${selected===x.id?'selected':''}>${safe(x.name)}</option>`).join('');
   const empty = (i,head,description) => `<div class="empty">${icon(i,28)}<strong>${head}</strong><span>${description}</span></div>`;
 
-  function tvOnline(t){return Date.now()-new Date(t.last_seen_at).getTime() < 45000 && t.playback_state!=='background';}
+  function tvOnline(t){return Date.now()-new Date(t.last_seen_at).getTime() < 11*60*1000 && t.playback_state!=='background';}
   async function refreshDevices(){
     const {data,error}=await supabase.from('tv_installations').select('installation_id,screen_id,pair_code,pair_expires_at,first_seen_at,last_seen_at,platform,client_type,resolution,app_version,playback_state,current_asset_id,error_message').order('last_seen_at',{ascending:false}).limit(500);
     state.fleetReady=!error;state.installations=data||[];
@@ -152,7 +152,7 @@ async function startAdmin() {
   function screenInfo(s){
     const list=state.installations.filter(t=>t.screen_id===s.id);
     const t=list[0];if(!t)return '<div class="tv-state">Nicio aplicație asociată încă. Starea fizică a televizorului este necunoscută.</div>';
-    const recent=Date.now()-new Date(t.last_seen_at).getTime()<45000;
+    const recent=Date.now()-new Date(t.last_seen_at).getTime()<11*60*1000;
     const active=recent&&t.playback_state!=='background';
     const background=recent&&t.playback_state==='background';
     const status=active?'APLICAȚIE ONLINE':background?'APLICAȚIE ÎN FUNDAL':'FĂRĂ RĂSPUNS';
@@ -220,7 +220,7 @@ async function startAdmin() {
   supabase.auth.onAuthStateChange((_event,session)=>{if(session?.access_token!==state.session?.access_token) setTimeout(validate,0);});
   setInterval(async()=>{if(!state.isAdmin||state.busy||document.hidden)return;
     try{await refreshDevices();if(!document.activeElement?.matches('input,textarea,select') && ['overview','screens'].includes(state.view))render();}catch{}
-  },15000);
+  },60000);
 
   let analyticsRequestId=0;
   let analyticsMaintenanceDone=false;
@@ -289,7 +289,7 @@ async function startAdmin() {
       const lastCmd=state.tvCommands.find(x=>x.screen_id===s.id);
       const agent=state.agentStatuses.find(x=>x.location_id===s.location_id);
       const agentOnline=agent?.last_seen_at&&Date.now()-new Date(agent.last_seen_at).getTime()<60000;
-      return `<article class="screen-card"><div class="screen-card-top"><span class="screen-symbol">${icon('monitor',26)}</span><span class="pill ${p?'green':'gray'}">${p?'Playlist activ':'Neconfigurat'}</span></div><h3>${safe(s.name)}</h3><p>${icon('pin',14)} ${safe(l?.name||'Fără locație')}</p><form data-form="screen-assign" data-id="${s.id}" class="screen-assign"><label>Playlist afișat</label><select name="playlist">${selectOptions(state.playlists,s.playlist_id,'Fără playlist')}</select><select name="location">${selectOptions(state.locations,s.location_id,'Fără locație')}</select><button type="submit" class="btn small subtle">Actualizează</button></form>${screenInfo(s)}<div class="screen-controls"><button type="button" class="btn small ${s.playback_enabled?"subtle":"primary"}" data-action="tv-resume" data-id="${s.id}">Pornește redarea</button><button type="button" class="btn small subtle" data-action="tv-pause" data-id="${s.id}">Pauză</button><button type="button" class="btn small subtle" data-action="tv-reload" data-id="${s.id}">Reîncarcă</button></div><small class="screen-controls-note">Comenzile de mai sus controlează playerul web. Pentru aplicații închise / pornire fizică trebuie agentul local.</small>
+      return `<article class="screen-card"><div class="screen-card-top"><span class="screen-symbol">${icon('monitor',26)}</span><span class="pill ${p?'green':'gray'}">${p?'Playlist activ':'Neconfigurat'}</span></div><h3>${safe(s.name)}</h3><p>${icon('pin',14)} ${safe(l?.name||'Fără locație')}</p><form data-form="screen-assign" data-id="${s.id}" class="screen-assign"><label>Playlist afișat</label><select name="playlist">${selectOptions(state.playlists,s.playlist_id,'Fără playlist')}</select><select name="location">${selectOptions(state.locations,s.location_id,'Fără locație')}</select><button type="submit" class="btn small subtle">Actualizează</button></form>${screenInfo(s)}<div class="screen-controls"><button type="button" class="btn small ${s.playback_enabled?"subtle":"primary"}" data-action="tv-resume" data-id="${s.id}">Pornește redarea</button><button type="button" class="btn small subtle" data-action="tv-pause" data-id="${s.id}">Pauză</button><button type="button" class="btn small subtle" data-action="tv-reload" data-id="${s.id}">Sincronizează TV</button></div><small class="screen-controls-note">Comenzile de mai sus controlează playerul web. Pentru aplicații închise / pornire fizică trebuie agentul local.</small>
       <details><summary>Configurare avansată · Control fizic TV</summary><div class="remote-panel">
         <small>Agent local: ${agentOnline?'ONLINE':agent?'FĂRĂ RĂSPUNS':'NEASOCIAT'} ${lastCmd?' · Ultima comandă: '+safe(lastCmd.action)+' ('+safe(lastCmd.status)+')':''}</small>
         <form data-form="device-control" data-id="${s.id}" class="remote-control-form">
@@ -476,7 +476,7 @@ async function startAdmin() {
     if(['tv-resume','tv-pause','tv-reload'].includes(a)){
       const tv=state.screens.find(x=>x.id===id);if(!tv)return;
       const record=a==='tv-reload'?{reload_requested_at:new Date().toISOString()}:{playback_enabled:a==='tv-resume'};
-      perform(()=>patch('screens',id,record),a==='tv-reload'?'Cererea de reîncărcare a fost trimisă.':a==='tv-resume'?'Redarea este permisă; programul locației rămâne valabil.':'Redarea este pusă pe pauză.');
+      perform(()=>patch('screens',id,record),a==='tv-reload'?'Sincronizarea a fost solicitată. TV-ul o preia la următoarea verificare (maximum aproximativ 5 minute dacă este online).':a==='tv-resume'?'Redarea este permisă; programul locației rămâne valabil.':'Redarea este pusă pe pauză.');
       return;
     }
     if(['instagram-connect','instagram-sync','instagram-autopublish','instagram-disconnect'].includes(a)){
@@ -886,6 +886,10 @@ function startPlayer(){
   document.title='Screenflow · TV Player';
   root.innerHTML=`<div class="tv-stage" id="tv-stage"><div class="tv-standby"><div class="tv-logo">screenflow<span>.</span></div><span class="altfel-sticker tv-sticker" aria-hidden="true">#altfel</span><div class="tv-line"></div><p>Se pregătește conținutul...</p></div></div><div class="tv-indicator" id="tv-indicator"></div>`;
   const stage=document.getElementById('tv-stage'), indicator=document.getElementById('tv-indicator');
+  // Menu-only by default: live mirroring and detailed proof-of-play are opt-in.
+  const liveMode=new URLSearchParams(location.search).get('sf_live')==='1';
+  const MANIFEST_INTERVAL=5*60*1000, HEARTBEAT_INTERVAL=5*60*1000;
+  if(navigator.storage?.persist)navigator.storage.persist().catch(()=>{});
   const posters=createPosterTransitions({stage});
   let current=[], pending=null, index=0, first=true, timer=null, token=0, sync=false, syncAnchor=0, syncOffset=0, signature="", blocked=false, lastReloadCommand=null, videoProblem='';
   let offlinePlayback=false;
@@ -900,16 +904,23 @@ function startPlayer(){
   const audio=createAudioPlayback({stage,indicator,getUrl});
   const smart=createSmartModePlayer({stage,indicator,getUrl,audio});
   let smartModeActive=false,interactiveLive=false;
-  const experience=createDisplayExperience({supabaseUrl:URL,publicId,isAllowed:()=>!blocked,onActiveChange:active=>{
+  const experience=liveMode?createDisplayExperience({supabaseUrl:URL,publicId,isAllowed:()=>!blocked,onActiveChange:active=>{
     clearTimeout(timer);token++;posters.reset();smart.stop();smartModeActive=false;
     audio.mediaChanged('none');
     stage.querySelectorAll('video,audio').forEach(v=>v.pause());
     if(!active){first=true;signature='';current=[];pending=null;index=0;refresh();}
-  }});
+  }}):{isActive:()=>false};
   let clearPortraitBackdrop=()=>{};
   const standby=(msg='Conținutul va apărea în curând.')=>{posters.reset();clearPortraitBackdrop();clearPortraitBackdrop=()=>{};audio.mediaChanged('none');stage.innerHTML=`<div class="tv-standby"><div class="tv-logo">screenflow<span>.</span></div><span class="altfel-sticker tv-sticker" aria-hidden="true">#altfel</span><div class="tv-line"></div><p>${safe(msg)}</p></div>`;};
   const duration=a=>Math.max(3000,Math.min(3600000,(Number(a?.duration_seconds)||10)*1000));
+  const lastFailure=new Map();
   const reportTV=(asset,event,elapsed=0)=>{
+    if(offlinePlayback)return;
+    if(!liveMode){
+      if(event!=='failed'||!asset?.id)return;
+      const now=Date.now();if(now-(lastFailure.get(asset.id)||0)<15*60*1000)return;
+      lastFailure.set(asset.id,now);
+    }
     const device=installation(false);
     if(!device||!asset?.id)return;
     supabase.rpc('log_screenflow_tv_media',{
@@ -1130,7 +1141,7 @@ function startPlayer(){
   }
   let reporting=false;
   async function heartbeat(){
-    if(reporting)return;reporting=true;
+    if(reporting||offlinePlayback)return;reporting=true;
     try{
       const r=await tvPing(supabase,{asset:current[index]?.id||null,state:document.hidden?'background':(blocked?'waiting':smartModeActive||current.length?'playing':'waiting'),error:playerDiagnosticError(videoProblem,offline.currentStatus())});
       if(r?.status==='pending')location.replace('/connect');
@@ -1138,8 +1149,11 @@ function startPlayer(){
     }catch(e){console.warn('TV heartbeat',e?.message)}
     finally{reporting=false}
   }
-  refresh();heartbeat();
-  setInterval(()=>{if(interactiveLive&&!offlinePlayback)refresh();},3000);setInterval(refresh,60000);setInterval(heartbeat,15000);
+  // Refresh once, then use the local playlist. Remote reload remains available at the next check.
+  refresh().then(heartbeat);
+  if(liveMode)setInterval(()=>{if(interactiveLive&&!offlinePlayback)refresh();},3000);
+  setInterval(refresh,MANIFEST_INTERVAL);setInterval(heartbeat,HEARTBEAT_INTERVAL);
+  window.addEventListener('keydown',e=>{if(e.key?.toLowerCase()==='s'&&!e.repeat){indicator.textContent='Sincronizare manuală…';refresh().then(heartbeat);}});
   setInterval(()=>{if(sync&&!smartModeActive)align();},3000);
-  window.addEventListener('online',()=>{refresh();heartbeat();});
+  window.addEventListener('online',()=>{refresh().then(heartbeat);});
 }
