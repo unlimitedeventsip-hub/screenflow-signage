@@ -74,9 +74,8 @@ export function createOfflinePlaylist({publicId,getUrl,onStatus=()=>{}}) {
   function mediaUrl(path,forceLocal=false) {
     const upstream=validUrl(path);
     if(blobUrls.has(upstream))return blobUrls.get(upstream);
-    // Online playback must use the upstream URL. The service worker already
-    // serves cached public media when available; the proxy is offline-only.
-    // Otherwise evicted CacheStorage entries cause a 404 even while online.
+    // Prefer verified persistent media even during online playback.
+    // The local proxy may recover an evicted item only in online mode.
     if(supported&&hasWorker&&navigator.serviceWorker.controller&&readyPaths.has(upstream)){
       return '/offline-media?src='+encodeURIComponent(upstream)+(forceLocal?'':'&online=1');
     }
@@ -106,7 +105,11 @@ export function createOfflinePlaylist({publicId,getUrl,onStatus=()=>{}}) {
             if(size>0){total+=size;if(total>MAX_BYTES)throw new Error('Playlist prea mare pentru cache (300 MB)');count++;setStatus('Salvare offline: '+count+'/'+paths.length);continue;}
             await cache.delete(url);
           }
-          const response=await fetch(url,{mode:'cors',credentials:'omit',cache:'no-store'});
+          const controller=new AbortController();
+          const timeout=setTimeout(()=>controller.abort(),20000);
+          let response;
+          try {response=await fetch(url,{mode:'cors',credentials:'omit',cache:'no-store',signal:controller.signal});}
+          finally {clearTimeout(timeout);}
           if(!response.ok||response.status!==200||response.type==='opaque') {
             throw new Error('Nu pot descărca '+path.split('/').pop());
           }
