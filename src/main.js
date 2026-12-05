@@ -27,6 +27,31 @@ import {VIDEO_BUFFER_TIMEOUT_MS,mediaRetryDelayMs,playerDiagnosticError,isLegacy
 import './poster-transitions.css';
 import './altfel-theme.css';
 import {renderAnalyticsAdmin,exportAnalyticsCsv} from './analytics-admin.js';
+// TV posters: preserve aspect ratio and transparent artwork.
+async function optimizePoster(file) {
+  if (!file.type.startsWith('image/')) return file;
+  const url=URL.createObjectURL(file);
+  try {
+    const img=new Image();
+    await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;img.src=url;});
+    const portrait=img.naturalHeight>img.naturalWidth;
+    const scale=Math.min(1,(portrait?1080:1920)/img.naturalWidth,(portrait?1920:1080)/img.naturalHeight);
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+    canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    if(!ctx)return file;
+    ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
+    ctx.drawImage(img,0,0,canvas.width,canvas.height);
+    let alpha=false;
+    if(file.type!=='image/jpeg'){
+      const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+      for(let i=3;i<pixels.length;i+=4){if(pixels[i]!==255){alpha=true;break;}}
+    }
+    const output=await new Promise(resolve=>canvas.toBlob(resolve,alpha?'image/png':'image/jpeg',0.88));
+    return output&&output.size>0&&output.size<file.size?output:file;
+  }catch{return file;}finally{URL.revokeObjectURL(url);}
+}
 setupPWA();
 
 const URL = import.meta.env.VITE_SUPABASE_URL;
@@ -823,8 +848,10 @@ async function startAdmin() {
       const file=form.get('file'), name=val('title');if(!(file instanceof File)||!file.size||!name)return;
       if(!['image/png','image/jpeg','image/webp','video/mp4'].includes(file.type)){showError('Format incompatibil. Folosește JPEG, PNG, WebP sau MP4.');return;}
       if(file.size>50*1024*1024){showError('Fișierul depășește 50 MB. Comprimă video sau mărește limita din Supabase.');return;}
-      const path=`${crypto.randomUUID()}.${file.type==='video/mp4'?'mp4':file.type.split('/')[1]==='jpeg'?'jpg':file.type.split('/')[1]}`;
       perform(async()=>{
+        const optimized=await optimizePoster(file);
+        const ext=optimized.type==='video/mp4'?'mp4':optimized.type==='image/jpeg'?'jpg':optimized.type.split('/')[1];
+        const path=crypto.randomUUID()+'.'+ext;
         const mediaDuration=file.type==='video/mp4'?await readVideoDurationSeconds(file):10;
       const poster=file.type==='video/mp4'?await createPortraitVideoPoster(file):null;
         const posterPath=poster?'backgrounds/'+crypto.randomUUID()+'.jpg':null;
@@ -834,7 +861,7 @@ async function startAdmin() {
           });
           if(posterUpload.error)throw posterUpload.error;
         }
-        const {error}=await supabase.storage.from('ads').upload(path,file,{contentType:file.type,cacheControl:'3600',upsert:false});
+        const {error}=await supabase.storage.from('ads').upload(path,optimized,{contentType:optimized.type,cacheControl:'86400',upsert:false});
         if(error){
           if(posterPath)await supabase.storage.from('ads').remove([posterPath]);
           throw error;
@@ -1066,12 +1093,14 @@ function startPlayer(){
         clearTimeout(timer);token++;current=[];pending=null;index=0;
         first=true;signature='';
       }
-      applyManifest(data);
-      // Cache complete media after rendering begins; no partial playlist replaces
-      // the previous offline version if a download fails.
+      // Download missing assets before initial playback, so the first loop does
+      // not fetch the same poster twice. Later updates run in the background.
       if(data&&data.playback_enabled!==false){
-        offline.warm(data,syncOffset).catch(e=>console.warn('Offline cache',e?.message));
+        const warm=()=>offline.warm(data,syncOffset).catch(e=>{console.warn('Offline cache',e?.message);return false;});
+        if(first&&!interactiveLive){await warm();}
+        else warm();
       }
+      applyManifest(data);
     }catch(e){
       const stored=offline.saved();
       if(stored?.manifest){
@@ -1110,7 +1139,7 @@ function startPlayer(){
     finally{reporting=false}
   }
   refresh();heartbeat();
-  setInterval(()=>{if(interactiveLive&&!offlinePlayback)refresh();},3000);setInterval(refresh,15000);setInterval(heartbeat,15000);
+  setInterval(()=>{if(interactiveLive&&!offlinePlayback)refresh();},3000);setInterval(refresh,60000);setInterval(heartbeat,15000);
   setInterval(()=>{if(sync&&!smartModeActive)align();},3000);
   window.addEventListener('online',()=>{refresh();heartbeat();});
 }
