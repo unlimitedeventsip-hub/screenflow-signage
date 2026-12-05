@@ -2,7 +2,7 @@
 // downloaded update. Persistent cache is subject to the TV WebView's disk quota.
 const MEDIA_CACHE='screenflow-media-v24';
 const MAX_BYTES=300*1024*1024;
-const RETRY_MS=45000;
+const RETRY_MS=5*60*1000;
 // Keep the last completely downloaded playlist until it is replaced or the TV clears app data.
 
 export function createOfflinePlaylist({publicId,getUrl,onStatus=()=>{}}) {
@@ -73,12 +73,11 @@ export function createOfflinePlaylist({publicId,getUrl,onStatus=()=>{}}) {
 
   function mediaUrl(path,forceLocal=false) {
     const upstream=validUrl(path);
-    if(forceLocal&&blobUrls.has(upstream))return blobUrls.get(upstream);
-    // Online playback must use the upstream URL. The service worker already
-    // serves cached public media when available; the proxy is offline-only.
-    // Otherwise evicted CacheStorage entries cause a 404 even while online.
-    if(forceLocal&&supported&&hasWorker&&navigator.serviceWorker.controller&&readyPaths.has(upstream)){
-      return '/offline-media?src='+encodeURIComponent(upstream);
+    if(blobUrls.has(upstream))return blobUrls.get(upstream);
+    // Prefer verified persistent media even during online playback.
+    // The local proxy may recover an evicted item only in online mode.
+    if(supported&&hasWorker&&navigator.serviceWorker.controller&&readyPaths.has(upstream)){
+      return '/offline-media?src='+encodeURIComponent(upstream)+(forceLocal?'':'&online=1');
     }
     return upstream;
   }
@@ -101,12 +100,21 @@ export function createOfflinePlaylist({publicId,getUrl,onStatus=()=>{}}) {
           const url=validUrl(path);
           needed.add(url);
           let hit=await cache.match(url);
-          if(hit?.status===200){count++;setStatus('Salvare offline: '+count+'/'+paths.length);continue;}
-          const response=await fetch(url,{mode:'cors',credentials:'omit',cache:'no-store'});
+          if(hit?.status===200){
+            const size=Number(hit.headers.get('content-length')||0)||(await hit.clone().blob()).size;
+            if(size>0){total+=size;if(total>MAX_BYTES)throw new Error('Playlist prea mare pentru cache (300 MB)');count++;setStatus('Salvare offline: '+count+'/'+paths.length);continue;}
+            await cache.delete(url);
+          }
+          const controller=new AbortController();
+          const timeout=setTimeout(()=>controller.abort(),20000);
+          let response;
+          try {response=await fetch(url,{mode:'cors',credentials:'omit',cache:'no-store',signal:controller.signal});}
+          finally {clearTimeout(timeout);}
           if(!response.ok||response.status!==200||response.type==='opaque') {
             throw new Error('Nu pot descărca '+path.split('/').pop());
           }
-          const expected=Number(response.headers.get('content-length')||0);
+          const expected=Number(response.headers.get('content-length')||0)||(await response.clone().blob()).size;
+          if(!expected)throw new Error('Fișier media gol');
           if(expected>MAX_BYTES || total+expected>MAX_BYTES)throw new Error('Playlist prea mare pentru cache (300 MB)');
           await cache.put(url,response);
           hit=await cache.match(url);
@@ -124,9 +132,7 @@ export function createOfflinePlaylist({publicId,getUrl,onStatus=()=>{}}) {
         }));
         readyPaths=new Set(needed);
         // Remove obsolete assets only AFTER the complete new playlist is safe.
-        for(const request of await cache.keys()) {
-          if(!needed.has(request.url))await cache.delete(request);
-        }
+        // Cache is shared across screen URLs; never evict another screen's media here.
         const bytes=total?Math.round(total/1048576)+' MB':'fișiere verificate';
         setStatus('Offline pregătit: '+count+'/'+paths.length+' · '+bytes);
         return true;

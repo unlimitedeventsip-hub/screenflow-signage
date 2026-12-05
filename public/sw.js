@@ -1,7 +1,7 @@
 /* Screenflow offline-first service worker. The TV caches the app shell and the
  * EXACT media URLs fetched by the paired player. No admin session or secrets.
  * Media must be available as a full HTTP 200 response before going offline. */
-const SHELL = 'screenflow-shell-v30-insights-proof-of-play';
+const SHELL = 'screenflow-shell-v32-menu-economy';
 const MEDIA = 'screenflow-media-v24';
 const PREFIX = 'screenflow-shell-';
 const ROOT = '/';
@@ -122,6 +122,17 @@ self.addEventListener('fetch', event => {
       if(!isPublicMedia(sourceUrl))return new Response('Invalid media host',{status:403});
       const cached=await (await caches.open(MEDIA)).match(source);
       if(cached)return rangeFromCached(req,cached);
+      // A verified cache entry may have been evicted by the WebView.
+      // Online mode may recover it; offline mode must never use the network.
+      if(url.searchParams.get('online')==='1'){
+        try{
+          const live=await fetch(source,{mode:'cors',credentials:'omit'});
+          if(live.ok&&live.status===200&&live.type!=='opaque'){
+            try{await (await caches.open(MEDIA)).put(source,live.clone());}catch{}
+            return rangeFromCached(req,live);
+          }
+        }catch{}
+      }
       // An uncached item is never presented as stored offline.
       // Fail explicitly so the player can fall back to online URL.
       return new Response('Not cached on this TV',{status:404});
