@@ -101,18 +101,30 @@ export function createOfflinePlaylist({publicId,getUrl,onStatus=()=>{}}) {
           const url=validUrl(path);
           needed.add(url);
           let hit=await cache.match(url);
-          if(hit?.status===200){count++;setStatus('Salvare offline: '+count+'/'+paths.length);continue;}
+          const sizeOf=async response=>{
+            const declared=Number(response.headers.get('content-length')||0);
+            return Number.isFinite(declared)&&declared>0
+              ?declared:(await response.clone().blob()).size;
+          };
+          const checkSize=bytes=>{
+            if(!Number.isFinite(bytes)||bytes<=0)throw new Error('Fișier media gol');
+            if(bytes>MAX_BYTES || total+bytes>MAX_BYTES)throw new Error('Playlist prea mare pentru cache (300 MB)');
+          };
+          if(hit?.status===200){
+            const bytes=await sizeOf(hit);
+            checkSize(bytes);total+=bytes;
+            count++;setStatus('Salvare offline: '+count+'/'+paths.length);continue;
+          }
           const response=await fetch(url,{mode:'cors',credentials:'omit',cache:'no-store'});
           if(!response.ok||response.status!==200||response.type==='opaque') {
             throw new Error('Nu pot descărca '+path.split('/').pop());
           }
-          const expected=Number(response.headers.get('content-length')||0);
-          if(expected>MAX_BYTES || total+expected>MAX_BYTES)throw new Error('Playlist prea mare pentru cache (300 MB)');
+          const bytes=await sizeOf(response);
+          checkSize(bytes);
           await cache.put(url,response);
           hit=await cache.match(url);
           if(!hit || hit.status!==200)throw new Error('Fișierul nu a fost salvat');
-          // WebView may report quota via cache.put; only count validated assets.
-          total+=expected;
+          total+=bytes;
           count++;
           setStatus('Salvare offline: '+count+'/'+paths.length);
         }
@@ -124,9 +136,20 @@ export function createOfflinePlaylist({publicId,getUrl,onStatus=()=>{}}) {
         }));
         readyPaths=new Set(needed);
         // Remove obsolete assets only AFTER the complete new playlist is safe.
-        for(const request of await cache.keys()) {
-          if(!needed.has(request.url))await cache.delete(request);
-        }
+        // Multiple player URLs can share this browser's cache. Preserve
+        // files referenced by every saved manifest, not just this screen.
+        try {
+          const retained=new Set(needed);
+          for(let index=0;index<localStorage.length;index++){
+            const otherKey=localStorage.key(index);
+            if(!otherKey?.startsWith('screenflow:offline:')||otherKey===key)continue;
+            const other=JSON.parse(localStorage.getItem(otherKey)||'null');
+            if(other?.manifest)for(const path of mediaPaths(other.manifest))retained.add(validUrl(path));
+          }
+          for(const request of await cache.keys()) {
+            if(!retained.has(request.url))await cache.delete(request);
+          }
+        } catch { /* do not evict media if the reference scan fails */ }
         const bytes=total?Math.round(total/1048576)+' MB':'fișiere verificate';
         setStatus('Offline pregătit: '+count+'/'+paths.length+' · '+bytes);
         return true;
