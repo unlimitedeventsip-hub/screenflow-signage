@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import {eventMaintenanceView,importDecemberEvents,cleanupUnusedMedia} from './media-maintenance.js';
 import './styles.css';
 import { startConnect, tvPing, installation } from './tv-connect.js';
 import './tv-fleet.css';
@@ -290,7 +291,7 @@ async function startAdmin() {
   }
   function assetsView(){
     const cards=state.assets.filter(a=>!MEDIA_ONLY||a.enabled).map(a=>`<article class="asset-card"><div class="asset-cover">${a.kind==='image'?`<img src="${safe(pubUrl(a.storage_path))}" alt="${safe(a.title)}" loading="lazy">`:`<video src="${safe(pubUrl(a.storage_path))}#t=0.2" preload="metadata" muted playsinline></video><span class="video-badge">${icon('play',14)} VIDEO</span>`}</div><div class="asset-body"><div class="asset-title"><strong title="${safe(a.title)}">${safe(a.title)}</strong><span class="pill ${a.enabled?'green':'gray'}">${a.enabled?'Activ':'Oprit'}</span></div><small>${a.kind.toUpperCase()} · ${fmt(a.created_at)}</small><form data-form="asset-edit" data-id="${a.id}" class="asset-form"><label>Durată (sec.)<input name="duration" type="number" min="3" max="3600" value="${a.duration_seconds}" required></label><label>Începe la<input name="starts" type="datetime-local" value="${inputDate(a.starts_at)}"></label><label>Se încheie la<input name="ends" type="datetime-local" value="${inputDate(a.ends_at)}"></label><div class="asset-buttons"><button class="btn small subtle" type="submit">Salvează</button><button class="btn small subtle" type="button" data-action="toggle-asset" data-id="${a.id}">${a.enabled?'Dezactivează':'Activează'}</button>${a.kind==='video'?(a.blur_background_path?'<span class="pill green">Fundal blurat ✓</span>':`<button class="btn small subtle" type="button" data-action="generate-video-poster" data-id="${a.id}">Generează fundal</button>`):''}<button type="button" title="Șterge" class="icon-button danger" data-action="delete-asset" data-id="${a.id}">${icon('trash',17)}</button></div></form></div></article>`).join('');
-    return heading('BIBLIOTECĂ MEDIA','Reclamele tale','Încarcă fotografii sau videoclipuri, apoi adaugă-le în playlisturi. Poți seta o perioadă de difuzare.')+`<section class="upload-panel"><div class="upload-visual">${icon('cloud',31)}</div><div><h2>Adaugă materiale noi</h2><p>${MEDIA_ONLY?'JPEG, PNG, WebP · imaginile sunt optimizate automat la încărcare.':'JPEG, PNG, WebP sau MP4 (H.264 recomandat).'}</p><form data-form="upload" class="upload-form"><input type="text" name="title" placeholder="Numele reclamei" maxlength="150" required><input type="file" name="file" accept="${MEDIA_ONLY?'image/jpeg,image/png,image/webp':'image/jpeg,image/png,image/webp,video/mp4'}" required><button class="btn primary" type="submit">${icon('plus',17)} Încarcă</button></form></div></section><div class="section-heading"><h2>${MEDIA_ONLY?'Materiale active':'Toate materialele'} <span>${state.assets.filter(a=>!MEDIA_ONLY||a.enabled).length}</span></h2></div>${cards?`<div class="assets-grid">${cards}</div>`:empty('image','Nicio reclamă încă','Încarcă primul fișier ca să apară aici.')}`;
+    return heading('BIBLIOTECĂ MEDIA','Reclamele tale','Încarcă fotografii sau videoclipuri, apoi adaugă-le în playlisturi. Poți seta o perioadă de difuzare.')+(MEDIA_ONLY?eventMaintenanceView():'')+`<section class="upload-panel"><div class="upload-visual">${icon('cloud',31)}</div><div><h2>Adaugă materiale noi</h2><p>${MEDIA_ONLY?'JPEG, PNG, WebP · imaginile sunt optimizate automat la încărcare.':'JPEG, PNG, WebP sau MP4 (H.264 recomandat).'}</p><form data-form="upload" class="upload-form"><input type="text" name="title" placeholder="Numele reclamei" maxlength="150" required><input type="file" name="file" accept="${MEDIA_ONLY?'image/jpeg,image/png,image/webp':'image/jpeg,image/png,image/webp,video/mp4'}" required><button class="btn primary" type="submit">${icon('plus',17)} Încarcă</button></form></div></section><div class="section-heading"><h2>${MEDIA_ONLY?'Materiale active':'Toate materialele'} <span>${state.assets.filter(a=>!MEDIA_ONLY||a.enabled).length}</span></h2></div>${cards?`<div class="assets-grid">${cards}</div>`:empty('image','Nicio reclamă încă','Încarcă primul fișier ca să apară aici.')}`;
   }
   function playlistsView(){
     const playlist=state.playlists.find(p=>p.id===state.selectedPlaylist);
@@ -656,6 +657,15 @@ async function startAdmin() {
   root.addEventListener('submit',async e=>{
     const f=e.target.closest('form[data-form]');if(!f)return;e.preventDefault();
     const type=f.dataset.form, id=f.dataset.id, form=new FormData(f), val=k=>String(form.get(k)||'').trim();
+    if(type==='december-event-import'){
+      if(!state.isAdmin||state.busy)return;
+      perform(()=>importDecemberEvents(supabase,form),'Afișele eligibile au fost adăugate în ambele playlisturi.');return;
+    }
+    if(type==='unused-media-cleanup'){
+      if(!state.isAdmin||state.busy)return;
+      if(!window.confirm('Ștergi definitiv fișierele neutilizate identificate la audit? Materialele din playlisturi sunt protejate.'))return;
+      perform(()=>cleanupUnusedMedia(supabase),'Storage a confirmat ștergerea fișierelor eligibile.');return;
+    }
     if(type==='guest-settings'){
       if(!state.guestHubs.some(x=>x.id===id))return;
       const links=['menu_url','booking_url','tickets_url','instagram_url','facebook_url','tiktok_url','maps_url'];
