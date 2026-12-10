@@ -29,6 +29,47 @@ import './altfel-theme.css';
 import {renderAnalyticsAdmin,exportAnalyticsCsv} from './analytics-admin.js';
 setupPWA();
 
+// Immutable, unique upload paths allow long-lived caching. Keep the original if
+// decoding/encoding fails, if transparency would be lost, or if no size is saved.
+async function optimizeSignageImage(file) {
+  if (!['image/jpeg','image/png','image/webp'].includes(file.type)) return file;
+  let source;
+  try {
+    source = globalThis.createImageBitmap ? await createImageBitmap(file) : null;
+    if (!source || !source.width || !source.height) return file;
+    const scale = Math.min(1, 2560 / Math.max(source.width, source.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(source.width * scale));
+    canvas.height = Math.max(1, Math.round(source.height * scale));
+    const ctx = canvas.getContext('2d', {willReadFrequently: file.type === 'image/png'});
+    if (!ctx) return file;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    let mime = file.type;
+    if (mime === 'image/png') {
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let opaque = true;
+      for (let i = 3; i < pixels.length; i += 4) {
+        if (pixels[i] !== 255) { opaque = false; break; }
+      }
+      if (opaque) mime = 'image/jpeg';
+    }
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, mime, 0.9));
+    if (!blob || blob.type !== mime || !blob.size || blob.size >= file.size) return file;
+    return blob;
+  } catch {
+    return file;
+  } finally {
+    source?.close?.();
+  }
+}
+
+// Temporary economy mode: keep media playback and provisioning; auxiliary features remain recoverable.
+const MEDIA_ONLY = true;
+const PLAYER_SYNC_MS = 5 * 60 * 1000;
+const TV_HEARTBEAT_MS = 5 * 60 * 1000;
+const TV_RECENT_MS = 3 * TV_HEARTBEAT_MS;
+const ADMIN_REFRESH_MS = 60 * 1000;
 const URL = import.meta.env.VITE_SUPABASE_URL;
 const KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const configured = Boolean(URL && KEY && !URL.includes('YOUR_PROJECT'));
@@ -82,7 +123,7 @@ if (!configured) {
 async function startAdmin() {
   let state = { session:null, isAdmin:false, loading:true, busy:false, view:'overview',
     locations:[], playlists:[], assets:[], items:[], screens:[], installations:[], fleetReady:false, tracks:[], audioReady:false, audioError:'', selectedPlaylist:null, error:'', toast:'', audioUploadProgress:null, smartItems:[], smartLocation:null, smartMode:'menu', smartReady:false, instagramConnections:[], interactiveEvents:[], karaokeQueue:[],controls:[],tvCommands:[],agentStatuses:[],agentPairInfo:null, playbackEvents:[],guestHubs:[],guestReservations:[],guestLocation:null,mirrorTarget:null,mirrorActive:false,mirrorStatus:'', analytics:null,analyticsDays:7,analyticsLocation:'',analyticsLoading:false,analyticsError:'',accessRequests:[],authView:'login',signupNotice:'' };
-  const NAV = [ ['overview','grid','Panou general'],['screens','monitor','Televizoare Live'],['assets','image','Bibliotecă media'],['playlists','list','Playlisturi'],['audio','volume','Sunet & muzică'],['smart','grid','Experiențe TV'],['guests','external','Clienți & QR'],['mirror','monitor','Partajare ecran'],['diagnostics','settings','Diagnostic TV'],['analytics','grid','Statistici & conturi'],['locations','pin','Locații'] ];
+  const NAV = [ ['overview','grid','Panou general'],['screens','monitor','Televizoare Live'],['assets','image','Bibliotecă media'],['playlists','list','Playlisturi'],['audio','volume',MEDIA_ONLY?'Curățare audio':'Sunet & muzică'],['smart','grid','Experiențe TV'],['guests','external','Clienți & QR'],['mirror','monitor','Partajare ecran'],['diagnostics','settings','Diagnostic TV'],['analytics','grid','Statistici & conturi'],['locations','pin','Locații'] ].filter(n=>!MEDIA_ONLY||['overview','screens','assets','playlists','locations','audio'].includes(n[0]));
   const mirrorSender=createMirrorSender({supabase,displayEndpoint:URL+'/functions/v1/screenflow-display',onChange:({active,status,stream})=>{
     const changed=state.mirrorActive!==active;
     state.mirrorActive=active;state.mirrorStatus=status;
@@ -105,7 +146,7 @@ async function startAdmin() {
   const selectOptions = (rows, selected, optional='— Fără —') => `<option value="">${safe(optional)}</option>`+rows.map(x=>`<option value="${x.id}" ${selected===x.id?'selected':''}>${safe(x.name)}</option>`).join('');
   const empty = (i,head,description) => `<div class="empty">${icon(i,28)}<strong>${head}</strong><span>${description}</span></div>`;
 
-  function tvOnline(t){return Date.now()-new Date(t.last_seen_at).getTime() < 45000 && t.playback_state!=='background';}
+  function tvOnline(t){return Date.now()-new Date(t.last_seen_at).getTime() < (t.screen_id?TV_RECENT_MS:45000) && t.playback_state!=='background';}
   async function refreshDevices(){
     const {data,error}=await supabase.from('tv_installations').select('installation_id,screen_id,pair_code,pair_expires_at,first_seen_at,last_seen_at,platform,client_type,resolution,app_version,playback_state,current_asset_id,error_message').order('last_seen_at',{ascending:false}).limit(500);
     state.fleetReady=!error;state.installations=data||[];
@@ -117,7 +158,7 @@ async function startAdmin() {
     const playOptions=state.playlists.map(p=>'<option value="'+safe(p.id)+'">'+safe(p.name)+'</option>').join('');
     return '<section class="panel tv-discovery"><div class="panel-head"><h2>Aplicații TV detectate automat</h2><span>'+pending.length+' în așteptare</span></div>'
       +'<p>Deschide aplicația Screenflow TV pe fiecare televizor. Va apărea automat aici, fără să îl creezi manual.</p>'
-      +(pending.length?pending.map((t,i)=>'<article class="tv-new"><div><strong>'+safe(t.platform||'Televizor nou')+'</strong><span class="tv-pair-code">'+safe(t.pair_code||'------')+'</span></div><small>'+safe(t.client_type||'Screenflow TV')+' · '+safe(t.resolution||'—')+' · '+safe(t.app_version||'')+'</small><form data-form="tv-approve" data-id="'+safe(t.installation_id)+'"><input name="name" maxlength="100" required placeholder="Nume TV" value="TV nou '+(i+1)+'"><select name="location_id"><option value="">Locație (opțional)</option>'+locOptions+'</select><select name="playlist_id"><option value="">Alege playlistul</option>'+playOptions+'</select><button type="submit" class="btn primary">Asociază</button></form><small>Verifică să fie afișat codul '+safe(t.pair_code)+' pe televizor înainte de aprobare.</small></article>').join(''):'<p class="tv-empty">Niciun TV nou. Când deschizi aplicația, apare aici în aproximativ 15 secunde.</p>')
+      +(pending.length?pending.map((t,i)=>'<article class="tv-new"><div><strong>'+safe(t.platform||'Televizor nou')+'</strong><span class="tv-pair-code">'+safe(t.pair_code||'------')+'</span></div><small>'+safe(t.client_type||'Screenflow TV')+' · '+safe(t.resolution||'—')+' · '+safe(t.app_version||'')+'</small><form data-form="tv-approve" data-id="'+safe(t.installation_id)+'"><input name="name" maxlength="100" required placeholder="Nume TV" value="TV nou '+(i+1)+'"><select name="location_id"><option value="">Locație (opțional)</option>'+locOptions+'</select><select name="playlist_id"><option value="">Alege playlistul</option>'+playOptions+'</select><button type="submit" class="btn primary">Asociază</button></form><small>Verifică să fie afișat codul '+safe(t.pair_code)+' pe televizor înainte de aprobare.</small></article>').join(''):'<p class="tv-empty">Niciun TV nou. Când deschizi aplicația, apare aici la următoarea actualizare (aproximativ un minut).</p>')
       +'</section>';
   }
   function fleetSummary(){
@@ -127,7 +168,7 @@ async function startAdmin() {
   function screenInfo(s){
     const list=state.installations.filter(t=>t.screen_id===s.id);
     const t=list[0];if(!t)return '<div class="tv-state">Nicio aplicație asociată încă. Starea fizică a televizorului este necunoscută.</div>';
-    const recent=Date.now()-new Date(t.last_seen_at).getTime()<45000;
+    const recent=Date.now()-new Date(t.last_seen_at).getTime()<TV_RECENT_MS;
     const active=recent&&t.playback_state!=='background';
     const background=recent&&t.playback_state==='background';
     const status=active?'APLICAȚIE ONLINE':background?'APLICAȚIE ÎN FUNDAL':'FĂRĂ RĂSPUNS';
@@ -149,6 +190,7 @@ async function startAdmin() {
     state.audioError = music.error?.message || '';
     state.tracks = music.data || [];
     if(!state.selectedPlaylist || !state.playlists.some(p=>p.id===state.selectedPlaylist)) state.selectedPlaylist=state.playlists[0]?.id||null;
+    if(MEDIA_ONLY){await refreshDevices();return;}
     const smart=await supabase.from('smart_items').select('*').order('sort_order').order('created_at');
     state.smartReady=!smart.error;
     state.smartItems=smart.data||[];
@@ -195,7 +237,7 @@ async function startAdmin() {
   supabase.auth.onAuthStateChange((_event,session)=>{if(session?.access_token!==state.session?.access_token) setTimeout(validate,0);});
   setInterval(async()=>{if(!state.isAdmin||state.busy||document.hidden)return;
     try{await refreshDevices();if(!document.activeElement?.matches('input,textarea,select') && ['overview','screens'].includes(state.view))render();}catch{}
-  },15000);
+  },ADMIN_REFRESH_MS);
 
   let analyticsRequestId=0;
   let analyticsMaintenanceDone=false;
@@ -243,12 +285,12 @@ async function startAdmin() {
     <div class="stat"><div class="stat-icon">${icon('image')}</div><span>Reclame active</span><strong>${active}</strong><small>Imagini și videoclipuri</small></div>
     <div class="stat"><div class="stat-icon">${icon('list')}</div><span>Playlisturi</span><strong>${state.playlists.length}</strong><small>Actualizare automată pe TV</small></div>
     <div class="stat"><div class="stat-icon">${icon('pin')}</div><span>Locații</span><strong>${state.locations.length}</strong><small>Dintr-un singur dashboard</small></div></div>
-    <section class="premium-hero"><div><div class="kicker">DE LA ECRAN LA EXPERIENȚĂ</div><h2>Toată locația. Un singur loc.</h2><p>Clienții scanează, descoperă meniul și rezervă. Tu alegi ce rulează pe fiecare televizor.</p><span class="altfel-sticker hero-sticker" aria-hidden="true">#altfel</span></div><div class="premium-hero-actions"><button class="btn primary" data-nav="guests">Pagina clienților <svg class=ui-arrow width=18 height=18 viewBox="0 0 24 24" fill=none stroke=currentColor stroke-width=1.7 aria-hidden=true><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button><button class="btn subtle" data-nav="mirror">Partajează ecranul</button></div></section>${fleetSummary()}${pendingPanel()}<div class="two-col"><section class="panel"><div class="panel-head"><h2>Acces rapid</h2><span>CONTROL CENTER</span></div><div class="quick">${[['assets','cloud','Încarcă materiale','Poze și video în bibliotecă'],['playlists','list','Construiește un playlist','Alege ordinea și durata'],['screens','monitor','Conectează un televizor','Deschide linkul unic pe TV']].map(v=>`<button data-nav="${v[0]}" class="quick-item"><span class="quick-icon">${icon(v[1])}</span><span><strong>${v[2]}</strong><small>${v[3]}</small></span>${icon('arrow',17)}</button>`).join('')}</div></section>
+    <section class="premium-hero"><div><div class="kicker">MOD ECONOMIC</div><h2>Imagini pe TV, cu consum redus.</h2><p>Materialele sunt păstrate local unde dispozitivul permite. Verificarea playlistului se face la 5 minute. Telemetria de redare este eșantionată săptămânal.</p><span class="altfel-sticker hero-sticker" aria-hidden="true">#altfel</span></div><div class="premium-hero-actions"><button class="btn primary" data-nav="assets">Bibliotecă media</button><button class="btn subtle" data-nav="playlists">Playlisturi</button></div></section>${fleetSummary()}${pendingPanel()}<div class="two-col"><section class="panel"><div class="panel-head"><h2>Acces rapid</h2><span>CONTROL CENTER</span></div><div class="quick">${[['assets','cloud','Încarcă materiale','Poze și video în bibliotecă'],['playlists','list','Construiește un playlist','Alege ordinea și durata'],['screens','monitor','Conectează un televizor','Deschide linkul unic pe TV']].map(v=>`<button data-nav="${v[0]}" class="quick-item"><span class="quick-icon">${icon(v[1])}</span><span><strong>${v[2]}</strong><small>${v[3]}</small></span>${icon('arrow',17)}</button>`).join('')}</div></section>
     <section class="panel"><div class="panel-head"><h2>Ultimele materiale</h2><button data-nav="assets" class="text-link">Vezi toate ${icon('arrow',15)}</button></div>${state.assets.length?`<div class="recent">${state.assets.slice(0,4).map(a=>`<div class="recent-row"><span class="mini-preview">${a.kind==='image'?`<img src="${safe(pubUrl(a.storage_path))}" alt=""/>`:`${icon('play',18)}`}</span><div><strong>${safe(a.title)}</strong><small>${a.kind==='image'?'Imagine':'Video'} · ${fmt(a.created_at)}</small></div><span class="pill ${a.enabled?'green':'gray'}">${a.enabled?'Activ':'Oprit'}</span></div>`).join('')}</div>`:empty('image','Biblioteca este goală','Încarcă prima reclamă pentru a începe.')}</section></div>`;
   }
   function assetsView(){
-    const cards=state.assets.map(a=>`<article class="asset-card"><div class="asset-cover">${a.kind==='image'?`<img src="${safe(pubUrl(a.storage_path))}" alt="${safe(a.title)}" loading="lazy">`:`<video src="${safe(pubUrl(a.storage_path))}#t=0.2" preload="metadata" muted playsinline></video><span class="video-badge">${icon('play',14)} VIDEO</span>`}</div><div class="asset-body"><div class="asset-title"><strong title="${safe(a.title)}">${safe(a.title)}</strong><span class="pill ${a.enabled?'green':'gray'}">${a.enabled?'Activ':'Oprit'}</span></div><small>${a.kind.toUpperCase()} · ${fmt(a.created_at)}</small><form data-form="asset-edit" data-id="${a.id}" class="asset-form"><label>Durată (sec.)<input name="duration" type="number" min="3" max="3600" value="${a.duration_seconds}" required></label><label>Începe la<input name="starts" type="datetime-local" value="${inputDate(a.starts_at)}"></label><label>Se încheie la<input name="ends" type="datetime-local" value="${inputDate(a.ends_at)}"></label><div class="asset-buttons"><button class="btn small subtle" type="submit">Salvează</button><button class="btn small subtle" type="button" data-action="toggle-asset" data-id="${a.id}">${a.enabled?'Dezactivează':'Activează'}</button>${a.kind==='video'?(a.blur_background_path?'<span class="pill green">Fundal blurat ✓</span>':`<button class="btn small subtle" type="button" data-action="generate-video-poster" data-id="${a.id}">Generează fundal</button>`):''}<button type="button" title="Șterge" class="icon-button danger" data-action="delete-asset" data-id="${a.id}">${icon('trash',17)}</button></div></form></div></article>`).join('');
-    return heading('BIBLIOTECĂ MEDIA','Reclamele tale','Încarcă fotografii sau videoclipuri, apoi adaugă-le în playlisturi. Poți seta o perioadă de difuzare.')+`<section class="upload-panel"><div class="upload-visual">${icon('cloud',31)}</div><div><h2>Adaugă materiale noi</h2><p>JPEG, PNG, WebP sau MP4 (H.264 recomandat). Pentru început, folosește fișiere video sub 50 MB.</p><form data-form="upload" class="upload-form"><input type="text" name="title" placeholder="Numele reclamei" maxlength="150" required><input type="file" name="file" accept="image/jpeg,image/png,image/webp,video/mp4" required><button class="btn primary" type="submit">${icon('plus',17)} Încarcă</button></form></div></section><div class="section-heading"><h2>Toate materialele <span>${state.assets.length}</span></h2></div>${cards?`<div class="assets-grid">${cards}</div>`:empty('image','Nicio reclamă încă','Încarcă primul fișier ca să apară aici.')}`;
+    const cards=state.assets.filter(a=>!MEDIA_ONLY||a.enabled).map(a=>`<article class="asset-card"><div class="asset-cover">${a.kind==='image'?`<img src="${safe(pubUrl(a.storage_path))}" alt="${safe(a.title)}" loading="lazy">`:`<video src="${safe(pubUrl(a.storage_path))}#t=0.2" preload="metadata" muted playsinline></video><span class="video-badge">${icon('play',14)} VIDEO</span>`}</div><div class="asset-body"><div class="asset-title"><strong title="${safe(a.title)}">${safe(a.title)}</strong><span class="pill ${a.enabled?'green':'gray'}">${a.enabled?'Activ':'Oprit'}</span></div><small>${a.kind.toUpperCase()} · ${fmt(a.created_at)}</small><form data-form="asset-edit" data-id="${a.id}" class="asset-form"><label>Durată (sec.)<input name="duration" type="number" min="3" max="3600" value="${a.duration_seconds}" required></label><label>Începe la<input name="starts" type="datetime-local" value="${inputDate(a.starts_at)}"></label><label>Se încheie la<input name="ends" type="datetime-local" value="${inputDate(a.ends_at)}"></label><div class="asset-buttons"><button class="btn small subtle" type="submit">Salvează</button><button class="btn small subtle" type="button" data-action="toggle-asset" data-id="${a.id}">${a.enabled?'Dezactivează':'Activează'}</button>${a.kind==='video'?(a.blur_background_path?'<span class="pill green">Fundal blurat ✓</span>':`<button class="btn small subtle" type="button" data-action="generate-video-poster" data-id="${a.id}">Generează fundal</button>`):''}<button type="button" title="Șterge" class="icon-button danger" data-action="delete-asset" data-id="${a.id}">${icon('trash',17)}</button></div></form></div></article>`).join('');
+    return heading('BIBLIOTECĂ MEDIA','Reclamele tale','Încarcă fotografii sau videoclipuri, apoi adaugă-le în playlisturi. Poți seta o perioadă de difuzare.')+`<section class="upload-panel"><div class="upload-visual">${icon('cloud',31)}</div><div><h2>Adaugă materiale noi</h2><p>${MEDIA_ONLY?'JPEG, PNG, WebP · imaginile sunt optimizate automat la încărcare.':'JPEG, PNG, WebP sau MP4 (H.264 recomandat).'}</p><form data-form="upload" class="upload-form"><input type="text" name="title" placeholder="Numele reclamei" maxlength="150" required><input type="file" name="file" accept="${MEDIA_ONLY?'image/jpeg,image/png,image/webp':'image/jpeg,image/png,image/webp,video/mp4'}" required><button class="btn primary" type="submit">${icon('plus',17)} Încarcă</button></form></div></section><div class="section-heading"><h2>${MEDIA_ONLY?'Materiale active':'Toate materialele'} <span>${state.assets.filter(a=>!MEDIA_ONLY||a.enabled).length}</span></h2></div>${cards?`<div class="assets-grid">${cards}</div>`:empty('image','Nicio reclamă încă','Încarcă primul fișier ca să apară aici.')}`;
   }
   function playlistsView(){
     const playlist=state.playlists.find(p=>p.id===state.selectedPlaylist);
@@ -257,7 +299,11 @@ async function startAdmin() {
     return heading('ORGANIZARE','Playlisturi','Fiecare televizor poate avea playlistul lui. Ordinea este modificabilă oricând.')+`<div class="playlist-layout"><section class="panel playlist-list"><div class="panel-head"><h2>Playlisturile mele</h2></div><form data-form="playlist-new" class="stack-form"><input name="name" placeholder="Ex.: Promo ParkLake" required maxlength="100"><button class="btn primary" type="submit">${icon('plus',16)} Creează</button></form><div class="playlist-menu">${state.playlists.map(p=>`<button class="playlist-option ${state.selectedPlaylist===p.id?'selected':''}" data-action="select-playlist" data-id="${p.id}"><span>${icon('list',18)}</span><div><strong>${safe(p.name)}</strong><small>${state.items.filter(i=>i.playlist_id===p.id).length} materiale</small></div>${icon('arrow',16)}</button>`).join('')}</div></section>
     <section class="panel playlist-editor">${playlist?`<div class="panel-head"><div><div class="kicker">EDITARE PLAYLIST</div><h2>${safe(playlist.name)}</h2><button type="button" class="btn small ${playlist.synchronized?'primary':'subtle'}" data-action="sync-toggle" data-id="${playlist.id}">${playlist.synchronized?'Sincronizare activă':'Sincronizează TV-urile'}</button></div><button class="icon-button danger" title="Șterge playlist" data-action="delete-playlist" data-id="${playlist.id}">${icon('trash',18)}</button></div><form data-form="playlist-add" class="add-form"><select name="asset_id" required><option value="">Alege reclamă...</option>${addable.map(a=>`<option value="${a.id}">${safe(a.title)} (${a.kind})</option>`).join('')}</select><button class="btn primary" type="submit" ${!addable.length?'disabled':''}>${icon('plus',17)} Adaugă</button></form><div class="sortable-list">${items.length?items.map((item,index)=>{const a=state.assets.find(a=>a.id===item.asset_id);return `<div class="sequence-item"><span class="sequence-no">${String(index+1).padStart(2,'0')}</span><span class="sequence-thumbnail">${a?.kind==='image'?`<img src="${safe(pubUrl(a.storage_path))}" alt="">`:icon('play',18)}</span><div class="sequence-info"><strong>${safe(a?.title||'Material șters')}</strong><small>${a?.kind==='video'?'Video · până la final':'Imagine · '+(item.duration_override||a?.duration_seconds||10)+' sec'}</small></div><div class="sequence-actions"><button type="button" class="icon-button" title="Mută sus" data-action="item-up" data-id="${item.id}" ${index===0?'disabled':''}>${icon('up',17)}</button><button type="button" class="icon-button" title="Mută jos" data-action="item-down" data-id="${item.id}" ${index===items.length-1?'disabled':''}>${icon('down',17)}</button><button type="button" class="icon-button danger" title="Elimină" data-action="item-remove" data-id="${item.id}">${icon('trash',17)}</button></div></div>`;}).join(''):empty('list','Playlist gol','Alege reclame din lista de mai sus.')}</div>`:empty('list','Selectează un playlist','Creează sau alege un playlist din stânga.')}</section></div>`;
   }
-  function audioView(){return renderAudioView({state,heading,safe,pubUrl});}
+  function audioView(){
+    if(!MEDIA_ONLY)return renderAudioView({state,heading,safe,pubUrl});
+    return heading('MOD ECONOMIC','Curățare audio','Muzica este dezactivată. Ștergerea elimină fișierele audio din Storage.')+
+      '<section class="panel">'+(state.tracks.length?state.tracks.map(t=>'<div class="audio-track"><div><strong>'+safe(t.name)+'</strong><small>MP3 · '+(Array.isArray(t.parts)&&t.parts.length?t.parts.length:1)+' fișier(e)</small></div><button type="button" class="btn small subtle" data-action="delete-audio" data-id="'+safe(t.id)+'">Șterge</button></div>').join(''):'<p>Nu mai există piese audio în bibliotecă.</p>')+'</section>';
+  }
   function screensView(){
     const rows=state.screens.map(s=>{const l=state.locations.find(l=>l.id===s.location_id);const p=state.playlists.find(p=>p.id===s.playlist_id);const link=`${location.origin}/play/${s.public_id}`;
       const control=state.controls.find(x=>x.screen_id===s.id);
@@ -357,7 +403,7 @@ async function startAdmin() {
   async function patch(table,id,record){const {error}=await supabase.from(table).update(record).eq('id',id);if(error)throw error;}
   async function remove(table,id){const {error}=await supabase.from(table).delete().eq('id',id);if(error)throw error;}
   root.addEventListener('click',async e=>{
-    const nav=e.target.closest('[data-nav]'); if(nav){state.view=nav.dataset.nav;render();if(state.view==='analytics')loadAnalytics();return;}
+    const nav=e.target.closest('[data-nav]'); if(nav){if(MEDIA_ONLY&&!NAV.some(n=>n[0]===nav.dataset.nav))return;state.view=nav.dataset.nav;render();if(state.view==='analytics')loadAnalytics();return;}
     const el=e.target.closest('[data-action]');if(!el)return;
     const a=el.dataset.action,id=el.dataset.id;
     if(a==='auth-toggle'){state.authView=state.authView==='login'?'signup':'login';state.error='';state.signupNotice='';render();return;}
@@ -766,6 +812,7 @@ async function startAdmin() {
       perform(()=>insert('playlist_items',{playlist_id:state.selectedPlaylist,asset_id:assetId,position:Math.max(0,...arr.map(i=>i.position))+1}),'Material adăugat în playlist.');return;
     }
     if(type==='audio-settings'){
+      if(MEDIA_ONLY){showError('Setările audio sunt dezactivate în modul economic.');return;}
       const vv=Number(val('video_volume')),bv=Number(val('background_volume'));
       if(![vv,bv].every(x=>Number.isInteger(x)&&x>=0&&x<=100)){
         showError('Volumul trebuie să fie între 0 și 100%.');return;
@@ -780,6 +827,7 @@ async function startAdmin() {
       }),'Setările audio ale playlistului au fost salvate.');return;
     }
     if(type==='audio-upload'){
+      if(MEDIA_ONLY){showError('Încărcarea muzicii este dezactivată în modul economic.');return;}
       const file=form.get('file'),name=val('title');
       if(!(file instanceof File)||!file.size||!name)return;
       if(!file.name.toLowerCase().endsWith('.mp3') ||
@@ -821,10 +869,12 @@ async function startAdmin() {
     }
     if(type==='upload'){
       const file=form.get('file'), name=val('title');if(!(file instanceof File)||!file.size||!name)return;
+      if(MEDIA_ONLY&&file.type==='video/mp4'){showError('Mod economic: sunt acceptate doar imagini.');return;}
       if(!['image/png','image/jpeg','image/webp','video/mp4'].includes(file.type)){showError('Format incompatibil. Folosește JPEG, PNG, WebP sau MP4.');return;}
       if(file.size>50*1024*1024){showError('Fișierul depășește 50 MB. Comprimă video sau mărește limita din Supabase.');return;}
-      const path=`${crypto.randomUUID()}.${file.type==='video/mp4'?'mp4':file.type.split('/')[1]==='jpeg'?'jpg':file.type.split('/')[1]}`;
       perform(async()=>{
+        const optimized=await optimizeSignageImage(file);
+        const path=`${crypto.randomUUID()}.${optimized.type==='video/mp4'?'mp4':optimized.type==='image/jpeg'?'jpg':optimized.type.split('/')[1]}`;
         const mediaDuration=file.type==='video/mp4'?await readVideoDurationSeconds(file):10;
       const poster=file.type==='video/mp4'?await createPortraitVideoPoster(file):null;
         const posterPath=poster?'backgrounds/'+crypto.randomUUID()+'.jpg':null;
@@ -834,7 +884,7 @@ async function startAdmin() {
           });
           if(posterUpload.error)throw posterUpload.error;
         }
-        const {error}=await supabase.storage.from('ads').upload(path,file,{contentType:file.type,cacheControl:'3600',upsert:false});
+        const {error}=await supabase.storage.from('ads').upload(path,optimized,{contentType:optimized.type,cacheControl:'31536000',upsert:false});
         if(error){
           if(posterPath)await supabase.storage.from('ads').remove([posterPath]);
           throw error;
@@ -873,7 +923,7 @@ function startPlayer(){
   const audio=createAudioPlayback({stage,indicator,getUrl});
   const smart=createSmartModePlayer({stage,indicator,getUrl,audio});
   let smartModeActive=false,interactiveLive=false;
-  const experience=createDisplayExperience({supabaseUrl:URL,publicId,isAllowed:()=>!blocked,onActiveChange:active=>{
+  const experience=MEDIA_ONLY?{isActive:()=>false}:createDisplayExperience({supabaseUrl:URL,publicId,isAllowed:()=>!blocked,onActiveChange:active=>{
     clearTimeout(timer);token++;posters.reset();smart.stop();smartModeActive=false;
     audio.mediaChanged('none');
     stage.querySelectorAll('video,audio').forEach(v=>v.pause());
@@ -882,13 +932,26 @@ function startPlayer(){
   let clearPortraitBackdrop=()=>{};
   const standby=(msg='Conținutul va apărea în curând.')=>{posters.reset();clearPortraitBackdrop();clearPortraitBackdrop=()=>{};audio.mediaChanged('none');stage.innerHTML=`<div class="tv-standby"><div class="tv-logo">screenflow<span>.</span></div><span class="altfel-sticker tv-sticker" aria-hidden="true">#altfel</span><div class="tv-line"></div><p>${safe(msg)}</p></div>`;};
   const duration=a=>Math.max(3000,Math.min(3600000,(Number(a?.duration_seconds)||10)*1000));
+  let lastMediaWeek=null,mediaReportPending=false,lastMediaAttempt=0;
   const reportTV=(asset,event,elapsed=0)=>{
     const device=installation(false);
     if(!device||!asset?.id)return;
+    const week=String(Math.floor((Date.now()+3*86400000)/(7*86400000)));
+    const weeklyKey='screenflow:weekly-media:'+device.id;
+    if(MEDIA_ONLY){
+      if(event==='started'||mediaReportPending||lastMediaWeek===week||Date.now()-lastMediaAttempt<30*60*1000)return;
+      try{if(localStorage.getItem(weeklyKey)===week){lastMediaWeek=week;return;}}catch{}
+      mediaReportPending=true;lastMediaAttempt=Date.now();
+    }
     supabase.rpc('log_screenflow_tv_media',{
       p_installation_id:device.id,p_secret:device.secret,p_asset_id:asset.id,
       p_event_name:event,p_duration_ms:Math.max(0,Math.min(3600000,Math.round(elapsed)||0))
-    }).then(()=>{}).catch(()=>{});
+    }).then(({error,data})=>{
+      if(MEDIA_ONLY&&!error&&data===true){
+        lastMediaWeek=week;
+        try{localStorage.setItem(weeklyKey,week);}catch{}
+      }
+    }).catch(()=>{}).finally(()=>{mediaReportPending=false;});
   };
   const retryMedia=(my,reason)=>{
     if(my!==token||blocked)return;
@@ -1019,9 +1082,9 @@ function startPlayer(){
     }
     if(blocked){blocked=false;first=true;signature='';current=[];pending=null;index=0;}
     if(experience.isActive())return;
-    audio.applySettings(data);
-    interactiveLive=['vote','karaoke'].includes(data.display_mode);
-    const smartNow=smart.show(data,syncOffset);
+    audio.applySettings(MEDIA_ONLY?{...data,background_audio_enabled:false,video_audio_enabled:false}:data);
+    interactiveLive=!MEDIA_ONLY&&['vote','karaoke'].includes(data.display_mode);
+    const smartNow=!MEDIA_ONLY&&smart.show(data,syncOffset);
     if(smartNow){
       if(!smartModeActive){posters.reset();clearPortraitBackdrop();clearPortraitBackdrop=()=>{};}
       if(!smartModeActive){
@@ -1034,7 +1097,7 @@ function startPlayer(){
       smart.stop();smartModeActive=false;
       first=true;signature='';current=[];pending=null;index=0;
     }
-    const items=Array.isArray(data.items)?data.items:[];
+    const items=(Array.isArray(data.items)?data.items:[]).filter(a=>!MEDIA_ONLY||a.kind==='image');
     if(!isOffline)indicator.textContent='';
     const newSync=Boolean(data.synchronized&&data.sync_anchor),newAnchor=Date.parse(data.sync_anchor||'');
     const newSignature=JSON.stringify({items,newSync,anchor:data.sync_anchor});
@@ -1110,7 +1173,8 @@ function startPlayer(){
     finally{reporting=false}
   }
   refresh();heartbeat();
-  setInterval(()=>{if(interactiveLive&&!offlinePlayback)refresh();},3000);setInterval(refresh,15000);setInterval(heartbeat,15000);
+  if(!MEDIA_ONLY)setInterval(()=>{if(interactiveLive&&!offlinePlayback)refresh();},3000);
+  setInterval(refresh,MEDIA_ONLY?PLAYER_SYNC_MS:15000);setInterval(heartbeat,MEDIA_ONLY?TV_HEARTBEAT_MS:15000);
   setInterval(()=>{if(sync&&!smartModeActive)align();},3000);
   window.addEventListener('online',()=>{refresh();heartbeat();});
 }
