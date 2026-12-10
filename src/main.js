@@ -29,6 +29,41 @@ import './altfel-theme.css';
 import {renderAnalyticsAdmin,exportAnalyticsCsv} from './analytics-admin.js';
 setupPWA();
 
+// Immutable, unique upload paths allow long-lived caching. Keep the original if
+// decoding/encoding fails, if transparency would be lost, or if no size is saved.
+async function optimizeSignageImage(file) {
+  if (!['image/jpeg','image/png','image/webp'].includes(file.type)) return file;
+  let source;
+  try {
+    source = globalThis.createImageBitmap ? await createImageBitmap(file) : null;
+    if (!source || !source.width || !source.height) return file;
+    const scale = Math.min(1, 2560 / Math.max(source.width, source.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(source.width * scale));
+    canvas.height = Math.max(1, Math.round(source.height * scale));
+    const ctx = canvas.getContext('2d', {willReadFrequently: file.type === 'image/png'});
+    if (!ctx) return file;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    let mime = file.type;
+    if (mime === 'image/png') {
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let opaque = true;
+      for (let i = 3; i < pixels.length; i += 4) {
+        if (pixels[i] !== 255) { opaque = false; break; }
+      }
+      if (opaque) mime = 'image/jpeg';
+    }
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, mime, 0.9));
+    if (!blob || blob.type !== mime || !blob.size || blob.size >= file.size) return file;
+    return blob;
+  } catch {
+    return file;
+  } finally {
+    source?.close?.();
+  }
+}
+
 const URL = import.meta.env.VITE_SUPABASE_URL;
 const KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const configured = Boolean(URL && KEY && !URL.includes('YOUR_PROJECT'));
@@ -823,8 +858,9 @@ async function startAdmin() {
       const file=form.get('file'), name=val('title');if(!(file instanceof File)||!file.size||!name)return;
       if(!['image/png','image/jpeg','image/webp','video/mp4'].includes(file.type)){showError('Format incompatibil. Folosește JPEG, PNG, WebP sau MP4.');return;}
       if(file.size>50*1024*1024){showError('Fișierul depășește 50 MB. Comprimă video sau mărește limita din Supabase.');return;}
-      const path=`${crypto.randomUUID()}.${file.type==='video/mp4'?'mp4':file.type.split('/')[1]==='jpeg'?'jpg':file.type.split('/')[1]}`;
       perform(async()=>{
+        const optimized=await optimizeSignageImage(file);
+        const path=`${crypto.randomUUID()}.${optimized.type==='video/mp4'?'mp4':optimized.type==='image/jpeg'?'jpg':optimized.type.split('/')[1]}`;
         const mediaDuration=file.type==='video/mp4'?await readVideoDurationSeconds(file):10;
       const poster=file.type==='video/mp4'?await createPortraitVideoPoster(file):null;
         const posterPath=poster?'backgrounds/'+crypto.randomUUID()+'.jpg':null;
@@ -834,7 +870,7 @@ async function startAdmin() {
           });
           if(posterUpload.error)throw posterUpload.error;
         }
-        const {error}=await supabase.storage.from('ads').upload(path,file,{contentType:file.type,cacheControl:'3600',upsert:false});
+        const {error}=await supabase.storage.from('ads').upload(path,optimized,{contentType:optimized.type,cacheControl:'31536000',upsert:false});
         if(error){
           if(posterPath)await supabase.storage.from('ads').remove([posterPath]);
           throw error;
