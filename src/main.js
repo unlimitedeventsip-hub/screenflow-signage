@@ -70,6 +70,8 @@ async function optimizeSignageImage(file) {
 // Temporary economy mode: keep media playback and provisioning; auxiliary features remain recoverable.
 const MEDIA_ONLY = true;
 const PLAYER_SYNC_MS = 5 * 60 * 1000;
+// Event-night override: 10 Dec 2026 23:59:59 Europe/Bucharest (UTC+02:00).
+const EVENT_FAST_SYNC_UNTIL = Date.parse('2026-12-11T00:00:00+02:00');
 const TV_HEARTBEAT_MS = 5 * 60 * 1000;
 const TV_RECENT_MS = 3 * TV_HEARTBEAT_MS;
 const ADMIN_REFRESH_MS = 60 * 1000;
@@ -933,7 +935,7 @@ function startPlayer(){
   const getUrl=path=>{
     try{return offline.mediaUrl(path,offlinePlayback);}catch{return upstreamUrl(path);}
   };
-  const liveSlidePlayer=createLiveSlidePlayer({supabase,publicId,getUrl:path=>{try{return offline.mediaUrl(path,false);}catch{return upstreamUrl(path);}}});
+  const liveSlidePlayer=createLiveSlidePlayer({supabase,publicId,fastUntil:EVENT_FAST_SYNC_UNTIL,getUrl:path=>{try{return offline.mediaUrl(path,false);}catch{return upstreamUrl(path);}}});
   const audio=createAudioPlayback({stage,indicator,getUrl});
   const smart=createSmartModePlayer({stage,indicator,getUrl,audio});
   let smartModeActive=false,interactiveLive=false;
@@ -1189,7 +1191,13 @@ function startPlayer(){
   }
   refresh();heartbeat();
   if(!MEDIA_ONLY)setInterval(()=>{if(interactiveLive&&!offlinePlayback)refresh();},3000);
-  setInterval(refresh,MEDIA_ONLY?PLAYER_SYNC_MS:15000);setInterval(heartbeat,MEDIA_ONLY?TV_HEARTBEAT_MS:15000);
+  // Temporarily check the manifest every 15 seconds; keep heartbeat and media telemetry unchanged.
+  let lastManifestTick=Date.now();
+  setInterval(()=>{
+    const now=Date.now(),period=!MEDIA_ONLY||now<EVENT_FAST_SYNC_UNTIL?15000:PLAYER_SYNC_MS;
+    if(now-lastManifestTick>=period){lastManifestTick=now;refresh();}
+  },15000);
+  setInterval(heartbeat,MEDIA_ONLY?TV_HEARTBEAT_MS:15000);
   setInterval(()=>{if(sync&&!smartModeActive)align();},3000);
   window.addEventListener('online',()=>{refresh();heartbeat();});
 }
