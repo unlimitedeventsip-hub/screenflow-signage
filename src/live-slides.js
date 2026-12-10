@@ -115,7 +115,7 @@ export function createLiveAdmin({supabase,state,heading,pubUrl,root,render}){
  });
  return {view,mount};
 }
-export function createLiveSlidePlayer({supabase,publicId,getUrl}){
+export function createLiveSlidePlayer({supabase,publicId,getUrl,fastUntil=0}){
  let overlay=null,shown=null,desired=null,generation=0,expiryTimer=null;
  let running=false,again=false,connected=false,lastCheck=0,wakeTimer=null;
  function clear(){
@@ -159,7 +159,7 @@ export function createLiveSlidePlayer({supabase,publicId,getUrl}){
  .subscribe(status=>{connected=status==='SUBSCRIBED';if(connected)wake();});
  check();
  // No writes from TV. Reconcile only every 5 min when idle and connected.
- setInterval(()=>{const period=shown||desired?20000:connected?300000:30000;if(Date.now()-lastCheck>=period)wake();},5000);
+ setInterval(()=>{const period=Date.now()<fastUntil?15000:shown||desired?20000:connected?300000:30000;if(Date.now()-lastCheck>=period)wake();},5000);
  window.addEventListener('online',wake);
  return {isActive:()=>!!overlay};
 }
