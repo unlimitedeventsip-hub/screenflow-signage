@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {liveImages,adjacentSlide} from '../src/live-slides.js';
+import {liveImages,adjacentSlide,liveTargets,liveGroupState} from '../src/live-slides.js';
 const state={assets:[{id:'a',kind:'image',enabled:true},{id:'b',kind:'image',enabled:true},{id:'c',kind:'video',enabled:true},{id:'d',kind:'image',enabled:false}],items:[{playlist_id:'p',asset_id:'a',position:2},{playlist_id:'p',asset_id:'b',position:1},{playlist_id:'p',asset_id:'b',position:3},{playlist_id:'p',asset_id:'c',position:4}]};
 test('only enabled images; playlist order without duplicates',()=>{assert.deepEqual(liveImages(state,'p').map(x=>x.id),['b','a']);assert.deepEqual(liveImages(state,'').map(x=>x.id),['a','b']);});
 test('manual navigation clamps at bounds',()=>{const slides=liveImages(state,'p');assert.equal(adjacentSlide(slides,'b',-1).id,'b');assert.equal(adjacentSlide(slides,'b',1).id,'a');assert.equal(adjacentSlide(slides,'a',1).id,'a');assert.equal(adjacentSlide([],null,1),null);});
+
+const screens=[{id:'a',location_id:'x'},{id:'b',location_id:'x'},{id:'c',location_id:'y'}];
+test('manual selection, location and all screens are isolated',()=>{assert.deepEqual(liveTargets(screens,'manual','',['a','c','unknown','a']).map(s=>s.id),['a','c']);assert.deepEqual(liveTargets(screens,'location','x',[]).map(s=>s.id),['a','b']);assert.deepEqual(liveTargets(screens,'location','',[]),[]);assert.equal(liveTargets(screens,'all','',[]).length,3);});
+test('mixed screen status and expired overrides are not shown as synchronized',()=>{const now=Date.now(),updated_at=new Date(now).toISOString();assert.deepEqual(liveGroupState(screens.slice(0,2),[{screen_id:'a',asset_id:'slide',updated_at}],now),{activeId:null,mixed:true});assert.deepEqual(liveGroupState(screens.slice(0,2),[{screen_id:'a',asset_id:'slide',updated_at},{screen_id:'b',asset_id:'slide',updated_at}],now),{activeId:'slide',mixed:false});assert.deepEqual(liveGroupState(screens.slice(0,1),[{screen_id:'a',asset_id:'slide',updated_at:new Date(now-5*3600000).toISOString()}],now),{activeId:null,mixed:false});});
