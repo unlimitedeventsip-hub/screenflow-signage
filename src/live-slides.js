@@ -158,8 +158,8 @@ export function createLiveSlidePlayer({supabase,publicId,getUrl,fastUntil=0}){
  supabase.channel(topic(publicId),{config:{private:false}}).on('broadcast',{event:'changed'},wake)
  .subscribe(status=>{connected=status==='SUBSCRIBED';if(connected)wake();});
  check();
- // No writes from TV. Reconcile only every 5 min when idle and connected.
- setInterval(()=>{const period=Date.now()<fastUntil?15000:shown||desired?20000:connected?300000:30000;if(Date.now()-lastCheck>=period)wake();},5000);
+ // No writes from TV. Reconcile every minute when idle and connected; live recovery remains faster.
+ setInterval(()=>{const period=Date.now()<fastUntil?15000:shown||desired?20000:connected?60000:30000;if(Date.now()-lastCheck>=period)wake();},5000);
  window.addEventListener('online',wake);
  return {isActive:()=>!!overlay};
 }
