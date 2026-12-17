@@ -69,14 +69,10 @@ async function optimizeSignageImage(file) {
 
 // Temporary economy mode: keep media playback and provisioning; auxiliary features remain recoverable.
 const MEDIA_ONLY = true;
-const PLAYER_SYNC_MS = 5 * 60 * 1000;
-// Event-night override: 10 Dec 2026 23:59:59 Europe/Bucharest (UTC+02:00).
-const EVENT_FAST_SYNC_UNTIL = Date.parse('2026-12-11T00:00:00+02:00');
-const TV_HEARTBEAT_MS = 5 * 60 * 1000;
+const PLAYER_SYNC_MS = 60 * 1000;
+const TV_HEARTBEAT_MS = 60 * 1000;
 const TV_RECENT_MS = 3 * TV_HEARTBEAT_MS;
 const ADMIN_REFRESH_MS = 60 * 1000;
-const EVENT_HEARTBEAT_MS = 30 * 1000;
-const eventFastSync = () => Date.now() < EVENT_FAST_SYNC_UNTIL;
 const URL = import.meta.env.VITE_SUPABASE_URL;
 const KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const configured = Boolean(URL && KEY && !URL.includes('YOUR_PROJECT'));
@@ -245,7 +241,7 @@ async function startAdmin() {
   supabase.auth.onAuthStateChange((_event,session)=>{if(session?.access_token!==state.session?.access_token) setTimeout(validate,0);});
   let lastAdminRefresh=Date.now();
   setInterval(async()=>{if(!state.isAdmin||state.busy||document.hidden)return;
-    const now=Date.now();if(now-lastAdminRefresh<(eventFastSync()?15000:ADMIN_REFRESH_MS))return;lastAdminRefresh=now;
+    const now=Date.now();if(now-lastAdminRefresh<ADMIN_REFRESH_MS)return;lastAdminRefresh=now;
     try{await refreshDevices();if(!document.activeElement?.matches('input,textarea,select') && ['overview','screens'].includes(state.view))render();}catch{}
   },15000);
 
@@ -295,7 +291,7 @@ async function startAdmin() {
     <div class="stat"><div class="stat-icon">${icon('image')}</div><span>Reclame active</span><strong>${active}</strong><small>Imagini și videoclipuri</small></div>
     <div class="stat"><div class="stat-icon">${icon('list')}</div><span>Playlisturi</span><strong>${state.playlists.length}</strong><small>Actualizare automată pe TV</small></div>
     <div class="stat"><div class="stat-icon">${icon('pin')}</div><span>Locații</span><strong>${state.locations.length}</strong><small>Dintr-un singur dashboard</small></div></div>
-    <section class="premium-hero"><div><div class="kicker">${eventFastSync()?"MOD EVENIMENT · PÂNĂ LA 23:59":"MOD ECONOMIC"}</div><h2>Imagini pe TV, cu consum redus.</h2><p>Materialele sunt păstrate local unde dispozitivul permite. ${eventFastSync()?"Verificare playlist: 15 secunde. Raportare stare TV: 30 secunde.":"Verificare playlist și raportare stare TV: 5 minute."} Telemetria de redare este eșantionată săptămânal.</p><span class="altfel-sticker hero-sticker" aria-hidden="true">#altfel</span></div><div class="premium-hero-actions"><button class="btn primary" data-nav="assets">Bibliotecă media</button><button class="btn subtle" data-nav="playlists">Playlisturi</button></div></section>${fleetSummary()}${pendingPanel()}<div class="two-col"><section class="panel"><div class="panel-head"><h2>Acces rapid</h2><span>CONTROL CENTER</span></div><div class="quick">${[['assets','cloud','Încarcă materiale','Poze și video în bibliotecă'],['playlists','list','Construiește un playlist','Alege ordinea și durata'],['screens','monitor','Conectează un televizor','Deschide linkul unic pe TV']].map(v=>`<button data-nav="${v[0]}" class="quick-item"><span class="quick-icon">${icon(v[1])}</span><span><strong>${v[2]}</strong><small>${v[3]}</small></span>${icon('arrow',17)}</button>`).join('')}</div></section>
+    <section class="premium-hero"><div><div class="kicker">MOD ECONOMIC</div><h2>Imagini pe TV, cu consum redus.</h2><p>Materialele sunt păstrate local unde dispozitivul permite. Verificare playlist și raportare stare TV: 1 minut. Telemetria de redare este eșantionată săptămânal.</p><span class="altfel-sticker hero-sticker" aria-hidden="true">#altfel</span></div><div class="premium-hero-actions"><button class="btn primary" data-nav="assets">Bibliotecă media</button><button class="btn subtle" data-nav="playlists">Playlisturi</button></div></section>${fleetSummary()}${pendingPanel()}<div class="two-col"><section class="panel"><div class="panel-head"><h2>Acces rapid</h2><span>CONTROL CENTER</span></div><div class="quick">${[['assets','cloud','Încarcă materiale','Poze și video în bibliotecă'],['playlists','list','Construiește un playlist','Alege ordinea și durata'],['screens','monitor','Conectează un televizor','Deschide linkul unic pe TV']].map(v=>`<button data-nav="${v[0]}" class="quick-item"><span class="quick-icon">${icon(v[1])}</span><span><strong>${v[2]}</strong><small>${v[3]}</small></span>${icon('arrow',17)}</button>`).join('')}</div></section>
     <section class="panel"><div class="panel-head"><h2>Ultimele materiale</h2><button data-nav="assets" class="text-link">Vezi toate ${icon('arrow',15)}</button></div>${state.assets.length?`<div class="recent">${state.assets.slice(0,4).map(a=>`<div class="recent-row"><span class="mini-preview">${a.kind==='image'?`<img src="${safe(pubUrl(a.storage_path))}" alt=""/>`:`${icon('play',18)}`}</span><div><strong>${safe(a.title)}</strong><small>${a.kind==='image'?'Imagine':'Video'} · ${fmt(a.created_at)}</small></div><span class="pill ${a.enabled?'green':'gray'}">${a.enabled?'Activ':'Oprit'}</span></div>`).join('')}</div>`:empty('image','Biblioteca este goală','Încarcă prima reclamă pentru a începe.')}</section></div>`;
   }
   function assetsView(){
@@ -939,7 +935,7 @@ function startPlayer(){
   const getUrl=path=>{
     try{return offline.mediaUrl(path,offlinePlayback);}catch{return upstreamUrl(path);}
   };
-  const liveSlidePlayer=createLiveSlidePlayer({supabase,publicId,fastUntil:EVENT_FAST_SYNC_UNTIL,getUrl:path=>{try{return offline.mediaUrl(path,false);}catch{return upstreamUrl(path);}}});
+  const liveSlidePlayer=createLiveSlidePlayer({supabase,publicId,getUrl:path=>{try{return offline.mediaUrl(path,false);}catch{return upstreamUrl(path);}}});
   const audio=createAudioPlayback({stage,indicator,getUrl});
   const smart=createSmartModePlayer({stage,indicator,getUrl,audio});
   let smartModeActive=false,interactiveLive=false;
@@ -1195,15 +1191,15 @@ function startPlayer(){
   }
   refresh();heartbeat();
   if(!MEDIA_ONLY)setInterval(()=>{if(interactiveLive&&!offlinePlayback)refresh();},3000);
-  // Event-night rapid manifest and heartbeat; keep media telemetry unchanged.
+  // Permanent one-minute manifest and heartbeat in economy mode; keep media telemetry unchanged.
   let lastManifestTick=Date.now();
   setInterval(()=>{
-    const now=Date.now(),period=!MEDIA_ONLY||now<EVENT_FAST_SYNC_UNTIL?15000:PLAYER_SYNC_MS;
+    const now=Date.now(),period=!MEDIA_ONLY?15000:PLAYER_SYNC_MS;
     if(now-lastManifestTick>=period){lastManifestTick=now;refresh();}
   },15000);
   let lastHeartbeatTick=Date.now();
   setInterval(()=>{
-    const now=Date.now(),period=!MEDIA_ONLY?15000:eventFastSync()?EVENT_HEARTBEAT_MS:TV_HEARTBEAT_MS;
+    const now=Date.now(),period=!MEDIA_ONLY?15000:TV_HEARTBEAT_MS;
     if(now-lastHeartbeatTick>=period){lastHeartbeatTick=now;heartbeat();}
   },15000);
   setInterval(()=>{if(sync&&!smartModeActive)align();},3000);
